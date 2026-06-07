@@ -18,7 +18,16 @@ if /I "%~1"=="--dupes" set "PS_ARGS=!PS_ARGS! -Dupes" & shift & goto :parse
 if /I "%~1"=="--watch" set "PS_ARGS=!PS_ARGS! -Watch" & shift & goto :parse
 if /I "%~1"=="--magic-byte" set "PS_ARGS=!PS_ARGS! -MagicByte" & shift & goto :parse
 if /I "%~1"=="--exif-date" set "PS_ARGS=!PS_ARGS! -ExifDate" & shift & goto :parse
-if /I "%~1"=="--install-context-menu" set "PS_ARGS=!PS_ARGS! -InstallContext" & shift & goto :parse
+if /I "%~1"=="--list-profiles" set "PS_ARGS=!PS_ARGS! -ListProfiles" & shift & goto :parse
+if /I "%~1"=="--profile" (
+    if "%~2"=="" (
+        echo Error: --profile requires a name
+        pause
+        exit /b 1
+    )
+    set "PS_ARGS=!PS_ARGS! -ProfileName "%~2""
+    shift & shift & goto :parse
+)
 if /I "%~1"=="--config" (
     if "%~2"=="" (
         echo Error: --config requires a file path

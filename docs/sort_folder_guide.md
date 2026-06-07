@@ -32,9 +32,9 @@ sort_folder.bat --undo                     # Restore files to original locations
 **Why use it:** Undo a sort that moved files to the wrong categories.
 
 ### `--recursive`
-**What:** Also sort files inside all subfolders.  
+**What:** Also sort files inside all subfolders, pulling them up into the top-level category folders.  
 **Usage:** `sort_folder.bat --recursive`  
-**Smart skip:** Files already inside a category folder are not re-sorted.  
+**Loop-safe:** The full file list is captured **before** anything moves, and files already inside a managed category folder (Documents, Images, …, Duplicates) are never re-scanned. Running recursive twice in a row moves **0** files the second time — no infinite loops, no churn.  
 **Why use it:** Organize your entire Downloads tree, not just the top level.
 
 ### `--by-date`
@@ -51,11 +51,12 @@ sort_folder.bat --undo                     # Restore files to original locations
 **Why use it:** Find and isolate duplicate copies of the same file.
 
 ### `--watch`
-**What:** Monitor the folder for new files and log them as they appear (no auto-sort yet).  
+**What:** Do an initial sort, then keep watching the folder and **auto-sort every new file** as it appears.  
 **Usage:** `sort_folder.bat --watch`  
-**Behavior:** Prints timestamp and filename when files are created or modified.  
-**Stop:** Press Ctrl+C.  
-**Why use it:** Observe a folder in real-time during downloads or file transfers.
+**Behavior:** Runs a normal sort first, then uses a FileSystemWatcher. When a new file lands it waits briefly for the write to finish, sorts it into its category, and prints a timestamped line.  
+**Combine:** Works with `--recursive` (watches subfolders too) and with the same filters/profile as a normal sort.  
+**Stop:** Press Ctrl+C. In the GUI, Watch opens its own console window.  
+**Why use it:** Keep a Downloads folder permanently organized during downloads or transfers.
 
 ### `--exclude <pattern>`
 **What:** Skip files matching a wildcard pattern (e.g., `*.tmp`, `~*`).  
@@ -102,6 +103,32 @@ sort_folder.bat --undo                     # Restore files to original locations
 **Auto-load:** If a `.sort_rules.json` exists in the target folder, it's loaded automatically.  
 **Precedence:** Config rules override built-in categories.  
 **Format:** `{ "CategoryName": [".ext1", ".ext2"], "Override": [".foo"] }`
+
+### `--profile <name>`
+**What:** Sort using a **saved profile** — your own named set of folders, each with its own list of extensions.  
+**Usage:** `sort_folder.bat --profile Work`  
+**Storage:** Profiles live in `profiles.json` next to the scripts (portable — travels with the folder).  
+**Behavior:** A profile **fully defines** the category set for that run. Anything whose extension isn't listed falls into `Other`. Built-in categories are ignored while a profile is active.  
+**Create/edit:** Use the GUI — click **Manage...** in the PROFILE section. Or hand-edit `profiles.json`.  
+**Why use it:** Different sorting layouts for different jobs (e.g. a "Photography" profile vs. a "Work documents" profile).
+
+### `--list-profiles`
+**What:** Print every saved profile and its folders, then exit.  
+**Usage:** `sort_folder.bat --list-profiles`
+
+**profiles.json format:**
+```json
+{
+  "Work": {
+    "Reports": [".pdf", ".docx"],
+    "Sheets":  [".xlsx", ".csv"]
+  },
+  "Photography": {
+    "Raw":    [".raw", ".cr2", ".nef"],
+    "Edited": [".jpg", ".png", ".tiff"]
+  }
+}
+```
 
 ### Combining Options
 Options stack—use multiple together:
@@ -223,10 +250,10 @@ sort_folder.bat "C:\Data" --recursive --exclude-dir "Archive"
 ## Limitations & Known Issues
 
 - **MD5 hashing is slow** — On folders with large files, `--dupes` can take minutes
-- **EXIF extraction** — Only works for images; depends on OS metadata
-- **Magic bytes** — Only checks first 4 bytes; some file types can't be reliably identified
-- **Watch mode** — Doesn't auto-sort; fires on changes but requires manual triggering
-- **Batch-level recursion** — `--recursive` still skips files already inside category folders
+- **EXIF extraction** — Only works for images; falls back to LastWriteTime when no EXIF date is present
+- **Magic bytes** — Checks the first 12 bytes; some file types can't be reliably identified and fall back to extension matching
+- **Watch mode** — Auto-sorts new files; one watcher process per folder (close its window to stop)
+- **Recursion** — `--recursive` consolidates loose files into top-level categories and never re-touches files already inside a managed category folder
 
 ### Security Improvements in v2.0+
 - ✅ ExecutionPolicy set to RemoteSigned
@@ -237,5 +264,5 @@ sort_folder.bat "C:\Data" --recursive --exclude-dir "Archive"
 
 ---
 
-**Last updated:** 2026-05-30  
-**Version:** 2.0
+**Last updated:** 2026-06-06  
+**Version:** 2.1

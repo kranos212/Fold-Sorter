@@ -49,6 +49,19 @@ Restores all files to their original locations (uses .sort_undo.json).
 sort_folder.bat --recursive --by-date --dry-run
 ```
 Sort subfolders, organize by date, and preview all changes.
+Recursive is loop-safe — running it twice never re-sorts already-organized files.
+
+### Profiles (Custom Layouts)
+Create your own named sets of folders and extensions — e.g. a "Work" profile that
+splits files into Reports/Sheets, or a "Photography" profile for Raw/Edited.
+
+```batch
+sort_folder.bat --profile Work      # sort using a saved profile
+sort_folder.bat --list-profiles     # see all profiles
+```
+The easiest way to build profiles is the GUI: open the **PROFILE** section and click
+**Manage...**. Profiles are stored in `profiles.json` beside the scripts, so they
+travel with the portable folder.
 
 ## All Options
 
@@ -67,6 +80,8 @@ Sort subfolders, organize by date, and preview all changes.
 | `--older-than DAYS` | Only sort old files |
 | `--min-size BYTES` | Only sort large files |
 | `--config FILE` | Use custom extension rules |
+| `--profile NAME` | Sort using a saved profile |
+| `--list-profiles` | List saved profiles |
 | `--help` | Show help |
 
 ## File Categories
@@ -81,7 +96,7 @@ Sort subfolders, organize by date, and preview all changes.
 
 ## Need Help?
 
-See **sort_folder_guide.md** for detailed documentation, examples, and advanced features.
+See **docs/sort_folder_guide.md** for detailed documentation, examples, and advanced features.
 
 ## System Requirements
 
@@ -94,5 +109,7 @@ See **sort_folder_guide.md** for detailed documentation, examples, and advanced 
 - `sort_folder_gui.ps1` | GUI window (for Launch GUI.bat)
 - `sort_folder.bat` | Command-line version
 - `sort_folder.ps1` | Sorting engine
-- `sort_folder_guide.md` | Full documentation
+- `profiles.json` | Saved profiles (created automatically when you add one)
 - `README.md` | This file
+- `LICENSE` | MIT license
+- `docs\` | Full guide, terms of use & privacy, and changelog

@@ -1,0 +1,16 @@
+# Build output
+dist/
+
+# Runtime / user data
+profiles.json
+.sort_undo.json
+.sort_rules.json
+
+# Test scratch folders
+TestSort/
+test_*/
+
+# Editor/OS cruft
+*.tmp
+Thumbs.db
+desktop.ini
