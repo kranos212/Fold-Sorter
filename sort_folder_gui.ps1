@@ -27,9 +27,17 @@ $fntSmall  = New-Object System.Drawing.Font('Segoe UI', 8)
 $fntSect   = New-Object System.Drawing.Font('Segoe UI', 7.5, [System.Drawing.FontStyle]::Bold)
 $fntMono   = New-Object System.Drawing.Font('Consolas', 9)
 
-$scriptDir   = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+# Resolve our own folder. Works as a .ps1 (PSScriptRoot) AND as a ps2exe-compiled
+# .exe, where PSScriptRoot / MyInvocation are empty — then use the process image path.
+$scriptDir = $PSScriptRoot
+if (-not $scriptDir -and $MyInvocation.MyCommand.Path) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $scriptDir) {
+    try { $scriptDir = Split-Path -Parent ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) } catch {}
+}
 if (-not $scriptDir) { $scriptDir = (Get-Location).Path }
 $profilesPath = Join-Path $scriptDir 'profiles.json'
+$logoPath     = Join-Path $scriptDir 'logo.ico'
+$logoPngPath  = Join-Path $scriptDir 'logo.png'
 
 $appVersion   = '2.1.0'
 $appDataDir   = Join-Path $env:APPDATA 'FolderSorter'
@@ -46,6 +54,34 @@ function Add-Hover {
     $btn.Add_MouseLeave({ $this.BackColor = $this.NormalColor })
 }
 
+# Give a control rounded corners (used for filled primary buttons)
+function Set-Rounded {
+    param($ctrl, [int]$radius = 10)
+    $d = $radius * 2
+    $w = $ctrl.Width; $h = $ctrl.Height
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $path.AddArc(0, 0, $d, $d, 180, 90)
+    $path.AddArc($w - $d, 0, $d, $d, 270, 90)
+    $path.AddArc($w - $d, $h - $d, $d, $d, 0, 90)
+    $path.AddArc(0, $h - $d, $d, $d, 90, 90)
+    $path.CloseFigure()
+    $ctrl.Region = New-Object System.Drawing.Region($path)
+}
+
+# Theme a checkbox: flat box, accent-filled when checked, hand cursor
+function Set-CheckStyle {
+    param($cb)
+    $cb.FlatStyle = 'Flat'
+    $cb.FlatAppearance.BorderColor = $clrBorder
+    $cb.FlatAppearance.CheckedBackColor = $clrAccent
+    $cb.Cursor = [System.Windows.Forms.Cursors]::Hand
+}
+
+# Single shared tooltip for the whole app
+$tip = New-Object System.Windows.Forms.ToolTip
+$tip.AutoPopDelay = 9000; $tip.InitialDelay = 350; $tip.ReshowDelay = 80
+$tip.BackColor = $bgSurface; $tip.ForeColor = $txtPri
+
 function Get-ProfileNames {
     if (Test-Path $profilesPath) {
         try {
@@ -56,147 +92,355 @@ function Get-ProfileNames {
     return @()
 }
 
+# Curated extension catalog (reused by the dropdown pickers — profile + exclude)
+$ExtCatalog = [ordered]@{
+    'Documents'  = '.doc .docx .txt .pdf .xls .xlsx .csv .ppt .pptx .md .rtf .odt'
+    'Images'     = '.jpg .jpeg .png .gif .bmp .tiff .svg .webp .heic .raw'
+    'Videos'     = '.mp4 .avi .mkv .mov .flv .webm .m4v .wmv'
+    'Audio'      = '.mp3 .wav .flac .aac .ogg .m4a .opus .wma'
+    'Archives'   = '.zip .rar .7z .tar .gz .bz2 .iso'
+    'Code'       = '.py .js .ts .java .cpp .c .h .cs .go .rb .json .html .css .sql .ps1 .bat .xml .yaml'
+    'Temp/Junk'  = '.tmp .log .bak .old .cache .crdownload .part'
+}
+
+function Get-ExtList {
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($grp in $ExtCatalog.Values) {
+        foreach ($e in ($grp -split '\s+')) {
+            if ($e -and -not $out.Contains($e)) { [void]$out.Add($e) }
+        }
+    }
+    return $out
+}
+
+# Built-in preset profile(s) embedded in the GUI — a ready-made starting point.
+# "Load preset" in Manage Profiles copies one into the builder; Save All writes it
+# to profiles.json, after which it works in the combo and from the CLI (--profile).
+$PresetProfiles = [ordered]@{
+    'Downloads' = [ordered]@{
+        'Installers'   = @('.exe', '.msi', '.msix')
+        'Documents'    = @('.pdf', '.doc', '.docx', '.txt', '.md', '.rtf', '.odt')
+        'Spreadsheets' = @('.xls', '.xlsx', '.csv')
+        'Images'       = @('.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.heic')
+        'Video'        = @('.mp4', '.mkv', '.avi', '.mov', '.webm')
+        'Audio'        = @('.mp3', '.wav', '.flac', '.m4a', '.aac')
+        'Archives'     = @('.zip', '.rar', '.7z', '.tar', '.gz')
+        'Code'         = @('.py', '.js', '.ts', '.json', '.html', '.css', '.ps1', '.bat')
+    }
+    'Photography' = [ordered]@{
+        'RAW'        = @('.raw', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.orf', '.raf')
+        'JPEG'       = @('.jpg', '.jpeg')
+        'PNG'        = @('.png')
+        'Edits'      = @('.psd', '.xcf', '.tif', '.tiff', '.heic')
+        'Exports'    = @('.webp', '.gif')
+        'Video'      = @('.mp4', '.mov', '.avi')
+    }
+    'Office Work' = [ordered]@{
+        'Word'         = @('.doc', '.docx', '.odt', '.rtf')
+        'Excel'        = @('.xls', '.xlsx', '.csv', '.ods')
+        'PowerPoint'   = @('.ppt', '.pptx', '.odp')
+        'PDF'          = @('.pdf')
+        'Notes'        = @('.txt', '.md', '.one')
+        'Email'        = @('.eml', '.msg')
+    }
+    'Developer' = [ordered]@{
+        'Source'   = @('.py', '.js', '.ts', '.java', '.cpp', '.c', '.h', '.cs', '.go', '.rb', '.rs', '.php', '.swift')
+        'Web'      = @('.html', '.css', '.scss', '.jsx', '.tsx', '.vue')
+        'Config'   = @('.json', '.yaml', '.yml', '.xml', '.toml', '.ini', '.env')
+        'Scripts'  = @('.ps1', '.bat', '.sh', '.cmd')
+        'Data'     = @('.sql', '.db', '.sqlite', '.csv')
+        'Docs'     = @('.md', '.txt', '.pdf')
+    }
+    'Media Library' = [ordered]@{
+        'Movies'      = @('.mp4', '.mkv', '.avi', '.mov', '.m4v', '.wmv')
+        'Music'       = @('.mp3', '.flac', '.wav', '.m4a', '.aac', '.ogg', '.opus')
+        'Photos'      = @('.jpg', '.jpeg', '.png', '.gif', '.heic', '.webp')
+        'Subtitles'   = @('.srt', '.sub', '.ass', '.vtt')
+        'Ebooks'      = @('.epub', '.mobi', '.azw3', '.pdf')
+    }
+}
+
+function Set-DialogIcon {
+    param($dlg)
+    if (Test-Path $logoPath) { try { $dlg.Icon = New-Object System.Drawing.Icon($logoPath) } catch {} }
+}
+
 # ── PROFILE MANAGER DIALOG ───────────────────────────────────────────────────
 
 function Show-ProfileManager {
     $dlg = New-Object System.Windows.Forms.Form
     $dlg.Text = 'Manage Profiles'
-    $dlg.Width = 620; $dlg.Height = 460
+    $dlg.Width = 760; $dlg.Height = 560
+    Set-DialogIcon $dlg
     $dlg.StartPosition = 'CenterParent'
     $dlg.BackColor = $bgMain; $dlg.ForeColor = $txtPri; $dlg.Font = $fntUI
     $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
 
     $hint = New-Object System.Windows.Forms.Label
     $hint.Location = New-Object System.Drawing.Point(15, 12)
-    $hint.Size = New-Object System.Drawing.Size(580, 32)
-    $hint.Text = "Define folders and their extensions, one per line:`r`n   FolderName: .ext1, .ext2, .ext3"
+    $hint.Size = New-Object System.Drawing.Size(725, 20)
+    $hint.Text = 'Pick or create a profile, add folders by name, then give each folder its extensions.'
     $hint.ForeColor = $txtSec; $hint.Font = $fntSmall
     $dlg.Controls.Add($hint)
 
-    # Profile list
-    $lstLbl = New-Object System.Windows.Forms.Label
-    $lstLbl.Location = New-Object System.Drawing.Point(15, 52); $lstLbl.Size = New-Object System.Drawing.Size(180,15)
-    $lstLbl.Text = 'PROFILES'; $lstLbl.Font = $fntSect; $lstLbl.ForeColor = $txtSec
-    $dlg.Controls.Add($lstLbl)
+    # Column headers
+    $mkLbl = {
+        param($text, $x, $w)
+        $l = New-Object System.Windows.Forms.Label
+        $l.Location = New-Object System.Drawing.Point($x, 44); $l.Size = New-Object System.Drawing.Size($w, 15)
+        $l.Text = $text; $l.Font = $fntSect; $l.ForeColor = $txtSec
+        $dlg.Controls.Add($l)
+        return $l
+    }
+    [void](& $mkLbl 'PROFILES' 15 150)
+    [void](& $mkLbl 'FOLDERS'  180 180)
+    $extLbl = (& $mkLbl 'EXTENSIONS' 375 360)
 
-    $list = New-Object System.Windows.Forms.ListBox
-    $list.Location = New-Object System.Drawing.Point(15, 70); $list.Size = New-Object System.Drawing.Size(180, 280)
-    $list.BackColor = $bgInput; $list.ForeColor = $txtPri; $list.BorderStyle = 'FixedSingle'
-    $dlg.Controls.Add($list)
+    # Profiles list
+    $pl = New-Object System.Windows.Forms.ListBox
+    $pl.Location = New-Object System.Drawing.Point(15, 62); $pl.Size = New-Object System.Drawing.Size(150, 360)
+    $pl.BackColor = $bgInput; $pl.ForeColor = $txtPri; $pl.BorderStyle = 'FixedSingle'
+    $dlg.Controls.Add($pl)
 
-    $defLbl = New-Object System.Windows.Forms.Label
-    $defLbl.Location = New-Object System.Drawing.Point(210, 52); $defLbl.Size = New-Object System.Drawing.Size(380,15)
-    $defLbl.Text = 'DEFINITION'; $defLbl.Font = $fntSect; $defLbl.ForeColor = $txtSec
-    $dlg.Controls.Add($defLbl)
+    # Folders list
+    $fl = New-Object System.Windows.Forms.ListBox
+    $fl.Location = New-Object System.Drawing.Point(180, 62); $fl.Size = New-Object System.Drawing.Size(180, 300)
+    $fl.BackColor = $bgInput; $fl.ForeColor = $txtPri; $fl.BorderStyle = 'FixedSingle'
+    $dlg.Controls.Add($fl)
 
-    $editor = New-Object System.Windows.Forms.TextBox
-    $editor.Location = New-Object System.Drawing.Point(210, 70); $editor.Size = New-Object System.Drawing.Size(385, 280)
-    $editor.Multiline = $true; $editor.ScrollBars = 'Vertical'; $editor.AcceptsReturn = $true
-    $editor.BackColor = $bgInput; $editor.ForeColor = $txtPri; $editor.BorderStyle = 'FixedSingle'
-    $editor.Font = $fntMono
-    $dlg.Controls.Add($editor)
+    # Extension chips panel (one removable chip per extension)
+    $chips = New-Object System.Windows.Forms.FlowLayoutPanel
+    $chips.Location = New-Object System.Drawing.Point(375, 96); $chips.Size = New-Object System.Drawing.Size(360, 326)
+    $chips.BackColor = $bgInput; $chips.BorderStyle = 'FixedSingle'
+    $chips.AutoScroll = $true; $chips.WrapContents = $true; $chips.FlowDirection = 'LeftToRight'
+    $chips.Padding = New-Object System.Windows.Forms.Padding(6)
+    $dlg.Controls.Add($chips)
 
-    # State held in a hashtable so handlers can mutate it
-    $state = @{ data = @{}; current = $null }
+    # State (hashtable so closures can mutate it). data: profile -> [ordered] folder -> List[string]
+    $state = @{ data = [ordered]@{}; curP = $null; curF = $null }
 
+    # Render the chips for the currently selected folder
+    $renderChips = {
+        $chips.Controls.Clear()
+        if ($state.curF) { $extLbl.Text = 'EXTENSIONS - ' + $state.curF } else { $extLbl.Text = 'EXTENSIONS' }
+        if (-not ($state.curP -and $state.curF)) { return }
+        foreach ($ext in @($state.data[$state.curP][$state.curF])) {
+            $chip = New-Object System.Windows.Forms.Button
+            $chip.Text = "$ext  " + [char]0x2715
+            $chip.AutoSize = $true; $chip.Font = $fntSmall
+            $chip.FlatStyle = 'Flat'; $chip.FlatAppearance.BorderColor = $clrBorder
+            $chip.BackColor = $bgSurface; $chip.ForeColor = $txtPri
+            $chip.Margin = New-Object System.Windows.Forms.Padding(3)
+            $chip.Tag = $ext
+            $chip.Add_Click($removeExtHandler)
+            $chips.Controls.Add($chip)
+        }
+    }
+
+    # Remove-extension handler — defined at function scope so it sees $state and
+    # $renderChips at event time; $this is the clicked chip (its Tag = the ext).
+    $removeExtHandler = {
+        if ($state.curP -and $state.curF) {
+            [void]$state.data[$state.curP][$state.curF].Remove([string]$this.Tag)
+            & $renderChips
+        }
+    }
+
+    # Refresh the folders list for the current profile, optionally selecting one
+    $refreshFolders = {
+        param($select)
+        $fl.Items.Clear()
+        if ($state.curP -and $state.data.Contains($state.curP)) {
+            foreach ($k in $state.data[$state.curP].Keys) { [void]$fl.Items.Add($k) }
+        }
+        if ($select -and $fl.Items.Contains($select)) { $fl.SelectedItem = $select }
+        elseif ($fl.Items.Count -gt 0) { $fl.SelectedIndex = 0 }
+        else { $state.curF = $null; & $renderChips }
+    }
+
+    # Load profiles.json into state
     $loadData = {
-        $state.data = @{}
+        $state.data = [ordered]@{}
         if (Test-Path $profilesPath) {
             try {
                 $j = Get-Content $profilesPath -Raw | ConvertFrom-Json
                 foreach ($p in $j.PSObject.Properties) {
                     $folders = [ordered]@{}
                     foreach ($f in $p.Value.PSObject.Properties) {
-                        $folders[$f.Name] = @($f.Value)
+                        $lst = New-Object System.Collections.Generic.List[string]
+                        foreach ($e in @($f.Value)) { [void]$lst.Add([string]$e) }
+                        $folders[$f.Name] = $lst
                     }
                     $state.data[$p.Name] = $folders
                 }
             } catch {}
         }
-        $list.Items.Clear()
-        foreach ($k in $state.data.Keys) { [void]$list.Items.Add($k) }
+        $pl.Items.Clear()
+        foreach ($k in $state.data.Keys) { [void]$pl.Items.Add($k) }
     }
 
-    $renderProfile = {
-        param($name)
-        $lines = @()
-        foreach ($folder in $state.data[$name].Keys) {
-            $exts = @($state.data[$name][$folder]) -join ', '
-            $lines += "$folder`: $exts"
-        }
-        $editor.Text = ($lines -join "`r`n")
-    }
-
-    # Parse editor text into ordered folder->exts map
-    $parseEditor = {
-        $map = [ordered]@{}
-        foreach ($line in ($editor.Text -split "`r?`n")) {
-            if ($line.Trim() -eq '') { continue }
-            $idx = $line.IndexOf(':')
-            if ($idx -lt 1) { continue }
-            $folder = $line.Substring(0, $idx).Trim()
-            $rest   = $line.Substring($idx + 1)
-            $exts = @()
-            foreach ($e in ($rest -split ',')) {
-                $e = $e.Trim()
-                if ($e -eq '') { continue }
-                if (-not $e.StartsWith('.')) { $e = '.' + $e }
-                $exts += $e.ToLower()
-            }
-            if ($folder -ne '') { $map[$folder] = $exts }
-        }
-        return $map
-    }
-
-    $list.Add_SelectedIndexChanged({
-        if ($list.SelectedItem) {
-            # Save edits to the previously selected profile first
-            if ($state.current -and $state.data.Contains($state.current)) {
-                $state.data[$state.current] = (& $parseEditor)
-            }
-            $state.current = [string]$list.SelectedItem
-            & $renderProfile $state.current
+    $pl.Add_SelectedIndexChanged({
+        if ($pl.SelectedItem) {
+            $state.curP = [string]$pl.SelectedItem
+            $state.curF = $null
+            & $refreshFolders $null
         }
     })
+    $fl.Add_SelectedIndexChanged({
+        if ($fl.SelectedItem) { $state.curF = [string]$fl.SelectedItem; & $renderChips }
+    })
 
-    $btnNew = New-Object System.Windows.Forms.Button
-    $btnNew.Location = New-Object System.Drawing.Point(15, 360); $btnNew.Size = New-Object System.Drawing.Size(85, 32)
-    $btnNew.Text = 'New'; $btnNew.FlatStyle = 'Flat'; $btnNew.ForeColor = $txtPri; $btnNew.Font = $fntSmall
-    $btnNew.FlatAppearance.BorderColor = $clrBorder
-    Add-Hover $btnNew $bgSurface $bgHover
-    $btnNew.Add_Click({
+    # Profile: New / Delete
+    $btnNewP = New-Object System.Windows.Forms.Button
+    $btnNewP.Location = New-Object System.Drawing.Point(15, 430); $btnNewP.Size = New-Object System.Drawing.Size(72, 30)
+    $btnNewP.Text = 'New'; $btnNewP.FlatStyle = 'Flat'; $btnNewP.ForeColor = $txtPri; $btnNewP.Font = $fntSmall
+    $btnNewP.FlatAppearance.BorderColor = $clrBorder
+    Add-Hover $btnNewP $bgSurface $bgHover
+    $btnNewP.Add_Click({
         $name = [Microsoft.VisualBasic.Interaction]::InputBox('Profile name:', 'New Profile', 'MyProfile')
+        if (-not $name) { return }
+        $name = $name.Trim()
         if ($name -and -not $state.data.Contains($name)) {
-            $state.data[$name] = [ordered]@{ 'Folder1' = @('.ext') }
-            [void]$list.Items.Add($name)
-            $list.SelectedItem = $name
+            $state.data[$name] = [ordered]@{}
+            [void]$pl.Items.Add($name); $pl.SelectedItem = $name
         }
     })
-    $dlg.Controls.Add($btnNew)
+    $dlg.Controls.Add($btnNewP)
 
-    $btnDel = New-Object System.Windows.Forms.Button
-    $btnDel.Location = New-Object System.Drawing.Point(108, 360); $btnDel.Size = New-Object System.Drawing.Size(87, 32)
-    $btnDel.Text = 'Delete'; $btnDel.FlatStyle = 'Flat'; $btnDel.ForeColor = $txtPri; $btnDel.Font = $fntSmall
-    $btnDel.FlatAppearance.BorderColor = $clrBorder
-    Add-Hover $btnDel $bgSurface $bgHover
-    $btnDel.Add_Click({
-        if ($list.SelectedItem) {
-            $n = [string]$list.SelectedItem
-            $state.data.Remove($n); $state.current = $null
-            $list.Items.Remove($list.SelectedItem); $editor.Clear()
+    $btnDelP = New-Object System.Windows.Forms.Button
+    $btnDelP.Location = New-Object System.Drawing.Point(93, 430); $btnDelP.Size = New-Object System.Drawing.Size(72, 30)
+    $btnDelP.Text = 'Delete'; $btnDelP.FlatStyle = 'Flat'; $btnDelP.ForeColor = $txtPri; $btnDelP.Font = $fntSmall
+    $btnDelP.FlatAppearance.BorderColor = $clrBorder
+    Add-Hover $btnDelP $bgSurface $bgHover
+    $btnDelP.Add_Click({
+        if ($pl.SelectedItem) {
+            $n = [string]$pl.SelectedItem
+            $state.data.Remove($n); $state.curP = $null; $state.curF = $null
+            $pl.Items.Remove($pl.SelectedItem); $fl.Items.Clear(); & $renderChips
         }
     })
-    $dlg.Controls.Add($btnDel)
+    $dlg.Controls.Add($btnDelP)
 
+    # Folder: add by name / remove
+    $folderName = New-Object System.Windows.Forms.TextBox
+    $folderName.Location = New-Object System.Drawing.Point(180, 372); $folderName.Size = New-Object System.Drawing.Size(110, 24)
+    $folderName.BackColor = $bgInput; $folderName.ForeColor = $txtPri; $folderName.BorderStyle = 'FixedSingle'
+    $dlg.Controls.Add($folderName)
+
+    $addFolder = {
+        $n = $folderName.Text.Trim()
+        if (-not $n) { return }
+        if (-not $state.curP) {
+            [System.Windows.Forms.MessageBox]::Show('Select or create a profile first.', 'No profile', 'OK', 'Information') | Out-Null
+            return
+        }
+        if (-not $state.data[$state.curP].Contains($n)) {
+            $state.data[$state.curP][$n] = New-Object System.Collections.Generic.List[string]
+        }
+        $folderName.Clear(); & $refreshFolders $n
+    }
+    $btnAddF = New-Object System.Windows.Forms.Button
+    $btnAddF.Location = New-Object System.Drawing.Point(294, 371); $btnAddF.Size = New-Object System.Drawing.Size(66, 26)
+    $btnAddF.Text = 'Add'; $btnAddF.FlatStyle = 'Flat'; $btnAddF.ForeColor = $txtPri; $btnAddF.Font = $fntSmall
+    $btnAddF.FlatAppearance.BorderColor = $clrBorder
+    Add-Hover $btnAddF $bgSurface $bgHover
+    $btnAddF.Add_Click($addFolder)
+    $dlg.Controls.Add($btnAddF)
+    $folderName.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { $_.SuppressKeyPress = $true; & $addFolder } })
+
+    $btnDelF = New-Object System.Windows.Forms.Button
+    $btnDelF.Location = New-Object System.Drawing.Point(180, 404); $btnDelF.Size = New-Object System.Drawing.Size(180, 28)
+    $btnDelF.Text = 'Remove folder'; $btnDelF.FlatStyle = 'Flat'; $btnDelF.ForeColor = $txtPri; $btnDelF.Font = $fntSmall
+    $btnDelF.FlatAppearance.BorderColor = $clrBorder
+    Add-Hover $btnDelF $bgSurface $bgHover
+    $btnDelF.Add_Click({
+        if ($state.curP -and $state.curF -and $state.data[$state.curP].Contains($state.curF)) {
+            $state.data[$state.curP].Remove($state.curF); $state.curF = $null
+            & $refreshFolders $null
+        }
+    })
+    $dlg.Controls.Add($btnDelF)
+
+    # Extension: dropdown + Add (chips render below)
+    $extCombo = New-Object System.Windows.Forms.ComboBox
+    $extCombo.Location = New-Object System.Drawing.Point(375, 64); $extCombo.Size = New-Object System.Drawing.Size(238, 24)
+    $extCombo.DropDownStyle = 'DropDown'
+    $extCombo.BackColor = $bgSurface; $extCombo.ForeColor = $txtPri; $extCombo.FlatStyle = 'Flat'
+    foreach ($x in (Get-ExtList)) { [void]$extCombo.Items.Add($x) }
+    $dlg.Controls.Add($extCombo)
+
+    $addExt = {
+        $e = $extCombo.Text.Trim()
+        if (-not $e) { return }
+        if (-not $e.StartsWith('.')) { $e = '.' + $e }
+        $e = $e.ToLower()
+        if (-not ($state.curP -and $state.curF)) {
+            [System.Windows.Forms.MessageBox]::Show('Add or select a folder first.', 'No folder', 'OK', 'Information') | Out-Null
+            return
+        }
+        if (-not $state.data[$state.curP][$state.curF].Contains($e)) {
+            [void]$state.data[$state.curP][$state.curF].Add($e)
+        }
+        $extCombo.Text = ''; & $renderChips
+    }
+    $btnAddE = New-Object System.Windows.Forms.Button
+    $btnAddE.Location = New-Object System.Drawing.Point(620, 63); $btnAddE.Size = New-Object System.Drawing.Size(115, 26)
+    $btnAddE.Text = '+ Add'; $btnAddE.FlatStyle = 'Flat'; $btnAddE.ForeColor = $txtPri; $btnAddE.Font = $fntSmall
+    $btnAddE.FlatAppearance.BorderColor = $clrBorder
+    Add-Hover $btnAddE $bgSurface $bgHover
+    $btnAddE.Add_Click($addExt)
+    $dlg.Controls.Add($btnAddE)
+    $extCombo.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { $_.SuppressKeyPress = $true; & $addExt } })
+
+    # Embedded preset(s): load a ready-made profile into the builder
+    $presetLbl = New-Object System.Windows.Forms.Label
+    $presetLbl.Location = New-Object System.Drawing.Point(15, 485); $presetLbl.Size = New-Object System.Drawing.Size(46, 18)
+    $presetLbl.Text = 'Preset:'; $presetLbl.ForeColor = $txtSec; $presetLbl.Font = $fntSmall
+    $dlg.Controls.Add($presetLbl)
+
+    $presetCombo = New-Object System.Windows.Forms.ComboBox
+    $presetCombo.Location = New-Object System.Drawing.Point(62, 481); $presetCombo.Size = New-Object System.Drawing.Size(150, 24)
+    $presetCombo.DropDownStyle = 'DropDownList'
+    $presetCombo.BackColor = $bgSurface; $presetCombo.ForeColor = $txtPri; $presetCombo.FlatStyle = 'Flat'
+    foreach ($pn in $PresetProfiles.Keys) { [void]$presetCombo.Items.Add($pn) }
+    if ($presetCombo.Items.Count -gt 0) { $presetCombo.SelectedIndex = 0 }
+    $dlg.Controls.Add($presetCombo)
+
+    $btnPreset = New-Object System.Windows.Forms.Button
+    $btnPreset.Location = New-Object System.Drawing.Point(220, 480); $btnPreset.Size = New-Object System.Drawing.Size(120, 28)
+    $btnPreset.Text = 'Load preset'; $btnPreset.FlatStyle = 'Flat'; $btnPreset.ForeColor = $txtPri; $btnPreset.Font = $fntSmall
+    $btnPreset.FlatAppearance.BorderColor = $clrBorder
+    Add-Hover $btnPreset $bgSurface $bgHover
+    $btnPreset.Add_Click({
+        $pn = [string]$presetCombo.SelectedItem
+        if (-not $pn) { return }
+        if ($state.data.Contains($pn)) {
+            $ans = [System.Windows.Forms.MessageBox]::Show("Profile '$pn' already exists. Overwrite it with the preset?", 'Overwrite?', 'YesNo', 'Question')
+            if ($ans -ne 'Yes') { return }
+        }
+        $folders = [ordered]@{}
+        foreach ($fk in $PresetProfiles[$pn].Keys) {
+            $lst = New-Object System.Collections.Generic.List[string]
+            foreach ($e in $PresetProfiles[$pn][$fk]) { [void]$lst.Add([string]$e) }
+            $folders[$fk] = $lst
+        }
+        $state.data[$pn] = $folders
+        if (-not $pl.Items.Contains($pn)) { [void]$pl.Items.Add($pn) }
+        $pl.SelectedItem = $pn
+        $state.curP = $pn; $state.curF = $null
+        & $refreshFolders $null
+    })
+    $dlg.Controls.Add($btnPreset)
+
+    # Save All / Cancel
     $btnSave = New-Object System.Windows.Forms.Button
-    $btnSave.Location = New-Object System.Drawing.Point(380, 360); $btnSave.Size = New-Object System.Drawing.Size(120, 36)
+    $btnSave.Location = New-Object System.Drawing.Point(500, 478); $btnSave.Size = New-Object System.Drawing.Size(120, 36)
     $btnSave.Text = 'Save All'; $btnSave.FlatStyle = 'Flat'; $btnSave.ForeColor = [System.Drawing.Color]::White
     $btnSave.Font = $fntBold; $btnSave.FlatAppearance.BorderSize = 0
+    $btnSave.Cursor = [System.Windows.Forms.Cursors]::Hand
     Add-Hover $btnSave $clrAccent $clrAccentHi
+    Set-Rounded $btnSave 10
     $btnSave.Add_Click({
-        if ($state.current -and $state.data.Contains($state.current)) {
-            $state.data[$state.current] = (& $parseEditor)
-        }
         $obj = [ordered]@{}
         foreach ($pname in $state.data.Keys) {
             $folders = [ordered]@{}
@@ -214,7 +458,7 @@ function Show-ProfileManager {
     $dlg.Controls.Add($btnSave)
 
     $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Location = New-Object System.Drawing.Point(508, 360); $btnCancel.Size = New-Object System.Drawing.Size(87, 36)
+    $btnCancel.Location = New-Object System.Drawing.Point(628, 478); $btnCancel.Size = New-Object System.Drawing.Size(96, 36)
     $btnCancel.Text = 'Cancel'; $btnCancel.FlatStyle = 'Flat'; $btnCancel.ForeColor = $txtSec; $btnCancel.Font = $fntUI
     $btnCancel.FlatAppearance.BorderColor = $clrBorder
     Add-Hover $btnCancel $bgSurface $bgHover
@@ -223,6 +467,7 @@ function Show-ProfileManager {
 
     Add-Type -AssemblyName Microsoft.VisualBasic
     & $loadData
+    if ($pl.Items.Count -gt 0) { $pl.SelectedIndex = 0 }
     return ($dlg.ShowDialog())
 }
 
@@ -234,6 +479,7 @@ function Show-Disclaimer {
     $dlg = New-Object System.Windows.Forms.Form
     $dlg.Text = if ($FirstRun) { 'Welcome to Folder Sorter' } else { 'About Folder Sorter' }
     $dlg.Width = 540; $dlg.Height = 440
+    Set-DialogIcon $dlg
     $dlg.StartPosition = 'CenterScreen'
     $dlg.BackColor = $bgMain; $dlg.ForeColor = $txtPri; $dlg.Font = $fntUI
     $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
@@ -275,7 +521,9 @@ Copyright (c) 2026 Yasso (yassounasaidane@gmail.com)
         $accept.Location = New-Object System.Drawing.Point(270, 358); $accept.Size = New-Object System.Drawing.Size(140, 40)
         $accept.Text = 'I Agree'; $accept.ForeColor = [System.Drawing.Color]::White
         $accept.FlatStyle = 'Flat'; $accept.FlatAppearance.BorderSize = 0; $accept.Font = $fntBold
+        $accept.Cursor = [System.Windows.Forms.Cursors]::Hand
         Add-Hover $accept $clrAccent $clrAccentHi
+        Set-Rounded $accept 10
         $accept.Add_Click({ $dlg.DialogResult = 'OK'; $dlg.Close() })
         $dlg.Controls.Add($accept); $dlg.AcceptButton = $accept
 
@@ -320,11 +568,23 @@ $form.ForeColor = $txtPri
 $form.Font = $fntUI
 $form.FormBorderStyle = 'FixedSingle'
 $form.MaximizeBox = $false
+if (Test-Path $logoPath) { try { $form.Icon = New-Object System.Drawing.Icon($logoPath) } catch {} }
 
 # ── LEFT COLUMN ──────────────────────────────────────────────────────────────
 
+# App logo beside the title
+$logoPic = New-Object System.Windows.Forms.PictureBox
+$logoPic.Location = New-Object System.Drawing.Point(18, 13)
+$logoPic.Size = New-Object System.Drawing.Size(40, 40)
+$logoPic.SizeMode = 'Zoom'
+$logoPic.BackColor = $bgMain
+if (Test-Path $logoPngPath) {
+    try { $logoPic.Image = [System.Drawing.Image]::FromFile($logoPngPath) } catch {}
+}
+$form.Controls.Add($logoPic)
+
 $titleLbl = New-Object System.Windows.Forms.Label
-$titleLbl.Location = New-Object System.Drawing.Point(20, 15)
+$titleLbl.Location = New-Object System.Drawing.Point(66, 15)
 $titleLbl.Size = New-Object System.Drawing.Size(300, 28)
 $titleLbl.Text = 'Folder Sorter'
 $titleLbl.Font = $fntTitle
@@ -332,7 +592,7 @@ $titleLbl.ForeColor = $clrAccent
 $form.Controls.Add($titleLbl)
 
 $subLbl = New-Object System.Windows.Forms.Label
-$subLbl.Location = New-Object System.Drawing.Point(22, 46)
+$subLbl.Location = New-Object System.Drawing.Point(68, 46)
 $subLbl.Size = New-Object System.Drawing.Size(440, 15)
 $subLbl.Text = 'Sort  ·  Preview  ·  Undo  ·  Profiles  —  with full control'
 $subLbl.Font = $fntSmall
@@ -440,6 +700,7 @@ function New-CheckBox {
     $cb.Size = New-Object System.Drawing.Size(222, 22)
     $cb.Text = $text
     $cb.ForeColor = $txtPri
+    Set-CheckStyle $cb
     $form.Controls.Add($cb)
     return $cb
 }
@@ -467,6 +728,7 @@ function New-AdvRow {
     $cb.Size = New-Object System.Drawing.Size(150, 22)
     $cb.Text = $label
     $cb.ForeColor = $txtPri
+    Set-CheckStyle $cb
     $form.Controls.Add($cb)
     $tb = New-Object System.Windows.Forms.TextBox
     $tb.Location = New-Object System.Drawing.Point(175, $y)
@@ -486,6 +748,25 @@ function New-AdvRow {
 
 $excludeRow    = New-AdvRow 'Exclude pattern:'   '*.tmp'    338
 $excludeCheckbox = $excludeRow[0]; $excludeText = $excludeRow[1]
+
+# Exclude extension picker (dropdown) — fills the pattern as *<ext>; manual edits still allowed
+$excludeText.Size = New-Object System.Drawing.Size(185, 22)
+$excludeCombo = New-Object System.Windows.Forms.ComboBox
+$excludeCombo.Location = New-Object System.Drawing.Point(366, 337); $excludeCombo.Size = New-Object System.Drawing.Size(96, 24)
+$excludeCombo.DropDownStyle = 'DropDownList'; $excludeCombo.DropDownWidth = 170
+$excludeCombo.BackColor = $bgSurface; $excludeCombo.ForeColor = $txtPri; $excludeCombo.FlatStyle = 'Flat'
+$excludeCombo.Enabled = $false
+[void]$excludeCombo.Items.Add('+ ext')
+foreach ($x in (Get-ExtList)) { [void]$excludeCombo.Items.Add($x) }
+$excludeCombo.SelectedIndex = 0
+$excludeCombo.Add_SelectedIndexChanged({
+    if ($excludeCombo.SelectedIndex -gt 0) {
+        $excludeText.Text = '*' + $excludeCombo.SelectedItem
+        $excludeCombo.SelectedIndex = 0
+    }
+})
+$excludeCheckbox.Add_CheckedChanged({ $excludeCombo.Enabled = $excludeCheckbox.Checked })
+$form.Controls.Add($excludeCombo)
 $excludeDirRow = New-AdvRow 'Exclude folder:'    'Backups'  366
 $excludeDirCheckbox = $excludeDirRow[0]; $excludeDirText = $excludeDirRow[1]
 $olderRow      = New-AdvRow 'Older Than (days):' '30'       394
@@ -499,6 +780,7 @@ $configCheckbox.Location = New-Object System.Drawing.Point(20, 450)
 $configCheckbox.Size = New-Object System.Drawing.Size(150, 22)
 $configCheckbox.Text = 'Config file (JSON):'
 $configCheckbox.ForeColor = $txtPri
+Set-CheckStyle $configCheckbox
 $form.Controls.Add($configCheckbox)
 
 $configText = New-Object System.Windows.Forms.TextBox
@@ -555,7 +837,9 @@ $executeBtn.ForeColor = [System.Drawing.Color]::White
 $executeBtn.FlatStyle = 'Flat'
 $executeBtn.FlatAppearance.BorderSize = 0
 $executeBtn.Font = $fntBold
+$executeBtn.Cursor = [System.Windows.Forms.Cursors]::Hand
 Add-Hover $executeBtn $clrAccent $clrAccentHi
+Set-Rounded $executeBtn 12
 $form.Controls.Add($executeBtn)
 
 $helpBtn = New-Object System.Windows.Forms.Button
@@ -856,7 +1140,36 @@ $helpBtn.Add_Click({
     Add-OutputLine "  Tip: always Dry Run first." $clrPreview
 })
 
+# ── TOOLTIPS ─────────────────────────────────────────────────────────────────
+
+$tip.SetToolTip($folderPath,          'The folder whose files will be sorted')
+$tip.SetToolTip($browseBtn,           'Pick a folder to sort')
+$tip.SetToolTip($profileCombo,        'Use a saved profile (custom folders + extensions) instead of the built-in categories')
+$tip.SetToolTip($manageBtn,           'Create, edit, or delete profiles')
+$tip.SetToolTip($dryRun,              'Preview every move without changing anything on disk')
+$tip.SetToolTip($recursive,           'Also sort files found inside subfolders')
+$tip.SetToolTip($byDate,              'Add YYYY-MM-DD date subfolders inside each category')
+$tip.SetToolTip($undo,                'Restore the most recent sort (cannot be combined with other options)')
+$tip.SetToolTip($dupes,               'Detect duplicate files by content and move extras to Duplicates\')
+$tip.SetToolTip($watch,               'Keep watching the folder and auto-sort new files (opens a separate window)')
+$tip.SetToolTip($magicByte,           "Detect each file's real type from its signature, not its extension")
+$tip.SetToolTip($exifDate,            'For photos, use the EXIF date taken when sorting By Date')
+$tip.SetToolTip($excludeCheckbox,     'Skip files matching a wildcard pattern (e.g. *.tmp)')
+$tip.SetToolTip($excludeText,         'Wildcard pattern of files to skip')
+$tip.SetToolTip($excludeCombo,        'Pick a common extension to skip')
+$tip.SetToolTip($excludeDirCheckbox,  'Skip a subfolder by name (used with Recursive)')
+$tip.SetToolTip($olderCheckbox,       'Only sort files older than the given number of days')
+$tip.SetToolTip($minSizeCheckbox,     'Only sort files at least this many bytes')
+$tip.SetToolTip($configCheckbox,      'Load custom category rules from a JSON file')
+$tip.SetToolTip($executeBtn,          'Run the sort with the selected options')
+$tip.SetToolTip($helpBtn,             'Show a quick reference of all options')
+$tip.SetToolTip($closeBtn,            'Close Folder Sorter')
+$tip.SetToolTip($searchBox,           'Type to find and highlight text in the output')
+$tip.SetToolTip($clearOutputBtn,      'Clear the output panel')
+
 # ── INIT ─────────────────────────────────────────────────────────────────────
 
 Update-ProfileCombo
+Add-OutputLine '  Pick a folder, choose options, then Execute Sort.' $txtSec
+Add-OutputLine '  Tip: enable Dry Run first to preview without moving files.' $txtSec
 $form.ShowDialog() | Out-Null

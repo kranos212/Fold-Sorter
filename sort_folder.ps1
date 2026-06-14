@@ -60,6 +60,33 @@ $Categories = [ordered]@{
 $ScriptDir   = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $ProfilesPath = Join-Path $ScriptDir 'profiles.json'
 
+# ── SELF-PROTECTION ────────────────────────────────────────────────────────────
+# The app must never sort/move its own components or folders, even when the user
+# points the sorter at the application directory itself. This exception is global
+# (always on) and applies to both the CLI and the GUI.
+$AppDir = if ($ScriptDir) { $ScriptDir.TrimEnd('\', '/') } else { '' }
+$ProtectedNames = @(
+    'sort_folder.ps1', 'sort_folder_gui.ps1', 'sort_folder.bat', 'launch gui.bat',
+    'foldersorter.exe', 'logo.ico', 'logo.png', 'profiles.json',
+    'readme.md', 'license', 'build-exe.ps1', 'build-zip.ps1', 'make-logo.ps1',
+    '.sort_undo.json', '.sort_rules.json', '.accepted'
+)
+$ProtectedSubdirs = @('docs', 'tools', 'dist', '.claude', '.git')
+
+function Test-ProtectedComponent {
+    param([System.IO.FileInfo]$File)
+    if (-not $AppDir) { return $false }
+    $dir = $File.DirectoryName.TrimEnd('\', '/')
+    # A component file sitting directly in the app folder
+    if ($dir -eq $AppDir -and ($ProtectedNames -contains $File.Name.ToLower())) { return $true }
+    # Anything inside one of the app's own subfolders
+    foreach ($sd in $ProtectedSubdirs) {
+        $pdir = (Join-Path $AppDir $sd).TrimEnd('\', '/')
+        if ($dir -eq $pdir -or $dir.StartsWith($pdir + '\', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
 function Get-Profiles {
     if (Test-Path $ProfilesPath) {
         try {
@@ -288,15 +315,16 @@ function Invoke-SortFile {
     $TargetPath = Get-TargetFor $File
     if ($File.FullName -eq $TargetPath) { return }
 
-    $TargetDir = Split-Path -Parent $TargetPath
-    if (-not (Test-Path $TargetDir)) {
-        New-Item -ItemType Directory -Path $TargetDir -Force -ErrorAction SilentlyContinue | Out-Null
-    }
-
+    # Preview only — never touch the filesystem (no empty folders created)
     if ($DryRun) {
         Write-Host "$($File.FullName) -> $TargetPath" -ForegroundColor Gray
         $script:Moved++
         return
+    }
+
+    $TargetDir = Split-Path -Parent $TargetPath
+    if (-not (Test-Path $TargetDir)) {
+        New-Item -ItemType Directory -Path $TargetDir -Force -ErrorAction SilentlyContinue | Out-Null
     }
 
     if (Test-Path $TargetPath) {
@@ -317,6 +345,9 @@ function Invoke-SortFile {
 # Decide whether a file should be processed (skip already-managed folders)
 function Test-Sortable {
     param([System.IO.FileInfo]$File)
+
+    # Never touch the app's own components or folders (global self-protection)
+    if (Test-ProtectedComponent $File) { return $false }
 
     $rel = $File.FullName.Substring($Folder.Length).TrimStart('\', '/')
     $segments = $rel -split '[\\/]'
